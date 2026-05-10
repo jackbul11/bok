@@ -1,0 +1,107 @@
+---
+title: "RAG 从入门到进阶：检索增强生成的 7 种架构模式"
+date: "2026-05-06"
+tags: ["RAG", "LLM"]
+excerpt: "从 Naive RAG 到 Agentic RAG，系统梳理检索增强生成的演进路线与适用场景，帮你选择最合适的 RAG 架构。"
+featured: false
+---
+
+## 什么是 RAG？
+
+RAG（Retrieval-Augmented Generation）让 LLM 在生成回答前，先从外部知识库中检索相关信息。这解决了 LLM 的三个核心问题：
+
+1. **知识截止日期** — 模型训练数据有截止时间
+2. **幻觉** — 模型会编造不存在的事实
+3. **领域专长** — 通用模型缺乏企业内部知识
+
+## 7 种架构模式
+
+### 1. Naive RAG（基础版）
+
+最直接的实现：索引文档 → 检索 top-k 片段 → 拼入 prompt → LLM 回答。
+
+```
+用户问题 → Embedding → 向量检索 → Top-K 文档 → LLM → 答案
+```
+
+**适用场景**：原型验证、简单 FAQ
+**局限**：无法处理需要多步推理的复杂问题
+
+### 2. Advanced RAG（增强版）
+
+在 Naive RAG 基础上增加 **Query Rewriting** 和 **Re-ranking**：
+
+```python
+def advanced_rag(query):
+    # 1. 重写查询 — 让搜索更精准
+    rewritten = llm.rewrite_query(query)
+
+    # 2. 多路召回 — 不同角度检索
+    vector_results = vector_search(rewritten)
+    bm25_results = bm25_search(rewritten)
+
+    # 3. 融合排序
+    fused = reciprocal_rank_fusion(vector_results, bm25_results)
+
+    # 4. 精排
+    reranked = cross_encoder.rerank(query, fused, top_k=5)
+
+    # 5. 生成
+    return llm.generate(query, reranked)
+```
+
+### 3. Modular RAG（模块化）
+
+将检索、生成、记忆、路由等模块拆分为独立组件，像乐高一样自由组合。
+
+### 4. Graph RAG（知识图谱增强）
+
+结合知识图谱和向量检索，专精于关联推理类问题：
+
+> "列出所有曾为 Google 工作过、同时也是斯坦福校友的 AI 研究员"
+
+传统 RAG 无法做到，Graph RAG 通过图谱遍历轻松完成。
+
+### 5. Agentic RAG（智能体驱动）
+
+LLM 作为 Agent 自主决策：需要检索吗？检索什么？结果够吗？需要再检吗？
+
+```python
+def agentic_rag(query):
+    context = []
+    for step in range(MAX_STEPS):
+        action = agent.decide(query, context)
+        if action.type == "retrieve":
+            docs = retriever.search(action.query)
+            context.append(docs)
+        elif action.type == "reason":
+            break  # Agent 认为信息足够
+        elif action.type == "clarify":
+            query = ask_user_clarification(action.question)
+    return agent.answer(query, context)
+```
+
+### 6. Self-RAG
+
+模型在生成过程中**自我评估**：检索到的文档是否相关？生成的句子是否被文档支持？
+
+### 7. Speculative RAG
+
+用小模型起草、大模型校验的分工模式，大幅降低延迟和成本。
+
+## 选型指南
+
+| 场景 | 推荐架构 | 关键考量 |
+|------|----------|----------|
+| 简单 FAQ | Naive / Advanced RAG | 延迟低、实现快 |
+| 企业知识库 | Advanced / Modular RAG | 权限控制、多源 |
+| 研究助手 | Graph RAG | 关联推理 |
+| 代码助手 | Agentic RAG | 多步检索 |
+| 合规场景 | Self-RAG | 可追溯性 |
+| 高并发 | Speculative RAG | 成本优化 |
+
+## 实践建议
+
+向量数据库推荐 **Milvus**（大规模）或 **Chroma**（轻量）。Embedding 模型推荐 `text-embedding-3-large`（API）或 `bge-large-en-v1.5`（自部署）。
+
+下一步建议你把 Naive RAG 跑通，然后在实际使用中逐步添加 Query Rewrite 和 Re-rank，你会清楚地看到每一步带来的效果提升。

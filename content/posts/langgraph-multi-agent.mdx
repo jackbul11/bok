@@ -1,0 +1,150 @@
+---
+title: "用 LangGraph 构建多 Agent 协作系统：实战教程"
+date: "2026-05-03"
+tags: ["Agent", "LLM"]
+excerpt: "手把手实现一个代码审查 Agent 团队，涵盖状态管理、工具调用与人机协作，让你的 Agent 从单打独斗走向团队协作。"
+featured: false
+---
+
+## 为什么需要多 Agent？
+
+单个 Agent 的能力边界明显：一次只能做一个决策，上下文窗口有限，泛化能力随任务复杂度下降。多 Agent 架构通过**分工协作**突破这些限制。
+
+类比：你不会让一个全栈工程师同时写前端、后端、测试和 DevOps — 你组一个团队。
+
+## LangGraph 核心概念
+
+LangGraph 用**有向图**建模 Agent 工作流：
+
+```python
+from langgraph.graph import StateGraph, END
+from typing import TypedDict, Annotated
+import operator
+
+class AgentState(TypedDict):
+    messages: Annotated[list, operator.add]
+    next_agent: str
+    code: str
+    review_comments: list
+```
+
+## 构建代码审查团队
+
+我们将构建三个 Agent：**写代码的 Coder**、**审查代码的 Reviewer**、**写测试的 Tester**。
+
+### Coder Agent
+
+```python
+def coder_agent(state: AgentState) -> AgentState:
+    """根据需求写代码"""
+    system = """你是一个资深 Python 工程师。写出简洁、可读、有类型标注的代码。
+输出格式：
+```python
+# your code here
+```"""
+    response = llm.invoke([
+        {"role": "system", "content": system},
+        {"role": "user", "content": state["messages"][-1]}
+    ])
+    code = extract_code_block(response.content)
+    return {
+        "messages": [response],
+        "code": code,
+        "next_agent": "reviewer"
+    }
+```
+
+### Reviewer Agent
+
+```python
+def reviewer_agent(state: AgentState) -> AgentState:
+    """审查代码质量和安全性"""
+    system = """你是一个严格的代码审查者。检查以下方面：
+1. 类型安全 — 所有函数参数和返回值是否有类型标注？
+2. 错误处理 — 边界情况是否覆盖？
+3. 安全性 — 是否有注入风险？密码是否硬编码？
+4. 性能 — 是否有不必要的 O(n²) 操作？
+
+用简洁的 checklist 格式输出审查意见。"""
+    response = llm.invoke([
+        {"role": "system", "content": system},
+        {"role": "user", "content": f"请审查以下代码：\n```python\n{state['code']}\n```"}
+    ])
+    return {
+        "messages": [response],
+        "review_comments": [response.content],
+        "next_agent": "decide"
+    }
+```
+
+### 决策节点
+
+```python
+def decide_next(state: AgentState) -> str:
+    """根据审查结果决定下一步"""
+    comments = state["review_comments"][-1].lower()
+
+    if "通过" in comments or "lgtm" in comments:
+        return "tester"
+    elif len(state["review_comments"]) >= 3:
+        return "human"  # 多次修改后仍未通过，交给人判断
+    else:
+        return "coder"  # 回去重写
+```
+
+### 构建 Graph
+
+```python
+workflow = StateGraph(AgentState)
+
+workflow.add_node("coder", coder_agent)
+workflow.add_node("reviewer", reviewer_agent)
+workflow.add_node("tester", tester_agent)
+workflow.add_node("human", human_intervention)
+
+workflow.set_entry_point("coder")
+workflow.add_edge("coder", "reviewer")
+
+workflow.add_conditional_edges("reviewer", decide_next, {
+    "coder": "coder",
+    "tester": "tester",
+    "human": "human"
+})
+
+workflow.add_edge("tester", END)
+workflow.add_edge("human", END)
+
+app = workflow.compile()
+```
+
+## 运行示例
+
+```python
+result = app.invoke({
+    "messages": ["写一个 Flask API，支持用户注册和登录，密码需要哈希存储"],
+    "next_agent": "coder",
+    "code": "",
+    "review_comments": []
+})
+
+print(f"最终代码：\n{result['code']}")
+print(f"审查轮次：{len(result['review_comments'])}")
+```
+
+## 多 Agent 设计模式
+
+| 模式 | 结构 | 适用场景 |
+|------|------|----------|
+| 顺序流水线 | A → B → C | 代码生成→审查→测试 |
+| 辩论模式 | A ↔ B | 两个 Agent 互辩直到达成一致 |
+| 层级调度 | Manager → Workers | 复杂任务分配 |
+| 广播协作 | Broascast → All | 每位 Agent 基于自己专长回复 |
+
+## 生产环境注意事项
+
+1. **超时控制** — 为每个 Agent 设置 `max_iterations`
+2. **成本追踪** — 每个 Agent 调用独立计入 token 成本
+3. **状态持久化** — 使用 LangGraph 的 checkpoint 保存中间状态
+4. **人在回路** — 关键决策（代码合入、SQL 执行）必须人工确认
+
+下一步建议尝试把 Reviewer 换成两个专门的 Agent：Security Reviewer 和 Performance Reviewer，体验并行审查的效果。

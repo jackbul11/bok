@@ -1,0 +1,134 @@
+---
+title: "Stable Diffusion 潜空间探秘：VAE、UNet 与 CLIP 协同工作原理"
+date: "2026-04-26"
+tags: ["Stable Diffusion", "Diffusion", "架构"]
+excerpt: "Latent Diffusion 的完整推理链路剖析，从文本编码到潜空间去噪再到图像解码，一文理解 AI 绘画背后的全部技术细节。"
+featured: false
+---
+
+## 三个核心组件
+
+Stable Diffusion 由三个独立训练的模型组成，在推理时协同工作：
+
+```
+文本 → [CLIP Text Encoder] → 文本嵌入
+                                ↓
+随机噪声 → [UNet (去噪)] ← 文本嵌入 (Cross-Attention)
+                ↓
+          潜空间图像 (latent)
+                ↓
+          [VAE Decoder]
+                ↓
+           最终图像
+```
+
+## VAE：压缩与重建
+
+VAE（Variational Autoencoder）的作用是在潜空间和像素空间之间转换：
+
+```python
+# 编码：512x512x3 → 64x64x4 (48 倍压缩)
+latent = vae.encode(image)  # 从 ~786K 像素到 ~16K latent
+
+# 解码：64x64x4 → 512x512x3
+image = vae.decode(latent)
+```
+
+为什么要在潜空间做扩散？直接对 512x512 图像做扩散需要约 24GB 显存，而在 64x64 潜空间仅需约 4GB。
+
+## UNet：去噪核心
+
+UNet 是一个包含编码器、瓶颈层和解码器的对称结构：
+
+```python
+# 伪代码：一次去噪步骤
+def denoise_step(latent, timestep, text_embedding):
+    # 1. 时间嵌入
+    t_emb = sinusoidal_embedding(timestep)
+
+    # 2. 通过 UNet 预测噪声
+    # Cross-Attention 将文本条件注入去噪过程
+    noise_pred = unet(latent, t_emb, context=text_embedding)
+
+    # 3. DDIM/DDPM 采样步骤
+    latent = scheduler.step(noise_pred, timestep, latent)
+
+    return latent
+```
+
+## CLIP：连接文本与图像
+
+CLIP 的 Text Encoder 将 prompt 编码为引导 UNet 的高维向量：
+
+```python
+prompt = "a cat wearing a wizard hat, digital art"
+tokens = clip_tokenizer.encode(prompt)
+text_embedding = clip_text_encoder(tokens)  # (77, 768)
+```
+
+CLIP 是在 4 亿对图文数据上训练的，所以它理解 "wizard hat" 的视觉含义。
+
+## 完整推理流程
+
+```python
+import torch
+from diffusers import StableDiffusionPipeline
+
+pipe = StableDiffusionPipeline.from_pretrained(
+    "runwayml/stable-diffusion-v1-5",
+    torch_dtype=torch.float16
+).to("cuda")
+
+# 关键参数
+image = pipe(
+    prompt="a serene lake at sunset, oil painting style",
+    negative_prompt="blurry, ugly, low quality",
+    num_inference_steps=30,     # 去噪步数，越多越精细
+    guidance_scale=7.5,         # CFG 强度，越高越贴合 prompt
+    width=512,
+    height=512
+).images[0]
+```
+
+## Classifier-Free Guidance (CFG)
+
+CFG 是控制生成图像与文本匹配度的关键技术：
+
+```python
+# CFG 的核心公式
+noise = unconditional_noise + guidance_scale * (conditional_noise - unconditional_noise)
+
+# guidance_scale 效果：
+# 1-3: 生成的图像多样性高，但可能不符合 prompt
+# 5-10: 推荐范围，平衡 prompt 贴合度和图像质量
+# 15+: 过度饱和、对比度过高
+```
+
+## 常用调度器对比
+
+| 调度器 | 步数 | 特点 |
+|--------|------|------|
+| DDIM | 20-50 | 经典，确定性采样 |
+| DPM++ 2M | 15-25 | 更快收敛 |
+| Euler Ancestral | 20-30 | 随机性好，细节多但不稳定 |
+| LCM | 4-8 | 极速，但质量有损 |
+
+## 性能优化
+
+生产环境中推荐以下优化：
+
+```python
+# 1. xFormers 内存高效注意力
+pipe.enable_xformers_memory_efficient_attention()
+
+# 2. CPU offloading — 推理时卸载不需要的组件到 CPU
+pipe.enable_model_cpu_offload()
+
+# 3. 注意力切片 — 减少 VRAM 峰值
+pipe.enable_attention_slicing(slice_size="auto")
+
+# 4. VAE 切片 — 大分辨率图专用
+pipe.enable_vae_slicing()
+```
+
+用这些优化，你可以在 8GB 显存的 RTX 3070 上流畅运行 SDXL。
